@@ -9,6 +9,7 @@ from unittest.mock import ANY, Mock
 import pytest
 from custom_components import homeconnect_ws
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import device_registry as dr
 from homeconnect_websocket.testutils import MockAppliance
 
 from .const import CONFIG_ENTRIES, DEVICE_DESCRIPTION
@@ -77,3 +78,38 @@ async def test_remove_entry(
     if config_entry.version == 1:
         unlink_mock.assert_not_called()
         rmdir_mock.assert_not_called()
+
+
+class _DataclassDeviceInfo(dict):
+    """DeviceInfo as a dataclass will be: item assignment is no longer supported."""
+
+    def __setitem__(self, key: str, value: object) -> None:
+        msg = f"DeviceInfo['{key}'] assignment"
+        raise AssertionError(msg)
+
+
+@pytest.mark.parametrize(("config_entry"), CONFIG_ENTRIES)
+async def test_device_info(
+    config_entry: MockConfigEntry,
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test the device registry entry, built without setting DeviceInfo items."""
+    appliance = MockAppliance(DEVICE_DESCRIPTION, "host", "mock_app", "mock_app_id", "PSK_KEY")
+    monkeypatch.setattr(homeconnect_ws.coordinator, "HomeAppliance", Mock(return_value=appliance))
+    monkeypatch.setattr(homeconnect_ws, "load_description", Mock(return_value=DEVICE_DESCRIPTION))
+    monkeypatch.setattr(homeconnect_ws, "DeviceInfo", _DataclassDeviceInfo)
+
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.LOADED
+    device = dr.async_get(hass).async_get_device(
+        identifiers={(homeconnect_ws.DOMAIN, config_entry.unique_id)}
+    )
+    assert device is not None
+    assert device.connections == {(dr.CONNECTION_NETWORK_MAC, "78:43:f2:23:c8:d7")}
+    assert device.manufacturer == "Fake_brand"
+    assert device.name == "Fake_brand HomeAppliance"
+    assert device.model_id == "Fake_vib"
